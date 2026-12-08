@@ -100,7 +100,9 @@ async function runIdnsLookup() {
 
     if (!r.ok) {
       var errData = await r.json().catch(function() { return { error: 'HTTP ' + r.status }; });
-      throw new Error(errData.error || 'HTTP ' + r.status);
+      var failure = new Error(errData.error || 'HTTP ' + r.status);
+      failure.status = r.status;
+      throw failure;
     }
 
     var d = await r.json();
@@ -115,7 +117,7 @@ async function runIdnsLookup() {
       '<span class="ch-t">Lookup Failed</span></div>' +
       '<div class="card-body"><div class="error-s">' + h(err.message) +
       '<br><small style="color:var(--text-3);font-size:11px;margin-top:4px;display:block">' +
-      'Check that the dns-proxy container is running and DNS_SERVERS is set correctly in docker-compose.yml' +
+      idnsErrorHint(err) +
       '</small></div></div></div></div>';
   }
 
@@ -132,6 +134,13 @@ async function runIdnsLookup() {
       '<line x1="9.8" y1="9.8" x2="13" y2="13" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>' +
       '</svg> Resolve';
   }
+}
+
+// What to try, based on what the server said. A name outside the allowed domains is a setting, not a broken container.
+function idnsErrorHint(err) {
+  if (err && err.status === 403) return 'Only names inside the allowed domains can be looked up. Change them in Admin \u2192 Settings \u2192 Server.';
+  if (err && err.status === 503) return 'Set the internal DNS servers in Admin \u2192 Settings \u2192 Server.';
+  return 'Check that the dns-proxy container is running and DNS_SERVERS is set correctly in docker-compose.yml';
 }
 
 document.addEventListener('DOMContentLoaded', initInternalDns);

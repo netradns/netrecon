@@ -80,6 +80,19 @@ function isAllowed(name) {
   return domains.some(d => lower === d || lower.endsWith('.' + d));
 }
 
+/** True for a dotted IPv4 address such as 10.1.2.3 (reverse lookups use it as the name). */
+const isIpv4Text = s => /^(\d{1,3}\.){3}\d{1,3}$/.test(s) && s.split('.').every(o => Number(o) <= 255);
+
+/**
+ * Reverse lookups ask about an IP address, which can never match a domain in ALLOWED_DOMAINS, so the
+ * address itself is not checked. The answer is: a host name is only returned when it is inside
+ * an allowed domain, so the restriction still holds and an address cannot be used to learn
+ * names outside it.
+ */
+function onlyAllowedHostnames(records) {
+  return records.filter(r => r.type !== 'PTR' || isAllowed(String(r.data || '')));
+}
+
 /**
  * Read the request body as a string.
  * Enforces an 8k size limit and 10s timeout.
@@ -402,7 +415,8 @@ async function handleResolve(req, res, query) {
     return jsonSafe(res, 400, { error: 'Invalid domain name' });
   }
   if (!getDnsServers().length) return jsonSafe(res, 503, { error: 'Internal DNS not configured — configure via Settings → Server in the admin panel' });
-  if (!isAllowed(name)) return jsonSafe(res, 403, { error: 'Domain not permitted' });
+  const reverseOfIp = type === 'PTR' && isIpv4Text(name);   // checked on the answer instead, see onlyAllowedHostnames()
+  if (!reverseOfIp && !isAllowed(name)) return jsonSafe(res, 403, { error: 'Domain not permitted' });
 
   const ALLOWED_TYPES = new Set(['A','AAAA','CNAME','MX','SRV','TXT','NS','PTR','SOA','CAA']);
   if (!ALLOWED_TYPES.has(type)) return jsonSafe(res, 400, { error: 'Unsupported type' });
@@ -416,7 +430,8 @@ async function handleResolve(req, res, query) {
 
   const t0 = Date.now();
   try {
-    const records    = await resolveAll(queryName, type, false, getDnsTimeout());
+    let records      = await resolveAll(queryName, type, false, getDnsTimeout());
+    if (reverseOfIp) records = onlyAllowedHostnames(records);
     const responseMs = Date.now() - t0;
     const st = stats.load();
     stats.track(st, {
@@ -454,9 +469,9 @@ async function handleResolveAll(req, res, query) {
     return jsonSafe(res, 400, { error: 'Invalid domain name' });
   }
   if (!getDnsServers().length) return jsonSafe(res, 503, { error: 'Internal DNS not configured — configure via Settings → Server in the admin panel' });
-  if (!isAllowed(name)) return jsonSafe(res, 403, { error: 'Domain not permitted' });
+  const isIP  = isIpv4Text(name);
+  if (!isIP && !isAllowed(name)) return jsonSafe(res, 403, { error: 'Domain not permitted' });
 
-  const isIP  = /^(\d{1,3}\.){3}\d{1,3}$/.test(name);
   const types = isIP ? ['PTR'] : ['A','AAAA','CNAME','MX','SRV','TXT','NS'];
 
   const t0 = Date.now();
@@ -465,7 +480,7 @@ async function handleResolveAll(req, res, query) {
       const qname = (t === 'PTR' && isIP) ? ipToArpa(name) : name;
       return resolveAll(qname, t, false, getDnsTimeout());
     }));
-    const all        = results.flat();
+    const all        = isIP ? onlyAllowedHostnames(results.flat()) : results.flat();
     const responseMs = Date.now() - t0;
     const st = stats.load();
     stats.track(st, {
